@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 机械动力分流原理模型 (最终完美修正版)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'Microsoft YaHei', sans-serif; }
+        canvas { display: block; }
+
+        /* 左上角：原理说明 */
+        #principle-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 300px;
+            background: rgba(0, 0, 0, 0.85);
+            color: #eee;
+            padding: 20px;
+            border-radius: 8px;
+            border-left: 5px solid #ffcc00; /* CAT Yellow */
+            box-shadow: 0 4px 15px rgba(0,0,0,0.6);
+            pointer-events: none;
+        }
+        h2 { margin: 0 0 10px 0; font-size: 18px; color: #ffcc00; }
+        p { font-size: 13px; line-height: 1.6; color: #ccc; margin-bottom: 10px; }
+        ul { padding-left: 20px; margin: 0; font-size: 12px; color: #aaa; }
+        li { margin-bottom: 5px; }
+
+        /* 右上角：控制台 */
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            width: 300px;
+            background: rgba(30, 30, 35, 0.95);
+            color: #eee;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #444;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+        }
+        .control-group { margin-bottom: 20px; }
+        label { display: block; font-size: 12px; font-weight: bold; color: #bbb; margin-bottom: 8px; }
+        
+        /* 输入框行 */
+        .input-row { display: flex; align-items: center; gap: 10px; }
+        
+        input[type=range] {
+            flex: 1;
+            -webkit-appearance: none;
+            background: #444;
+            height: 6px;
+            border-radius: 3px;
+            outline: none;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 18px;
+            height: 18px;
+            background: #ffcc00;
+            border-radius: 50%;
+            cursor: pointer;
+            border: 2px solid #fff;
+        }
+
+        /* 数字输入框样式 */
+        input[type=number] {
+            width: 60px;
+            background: #222;
+            border: 1px solid #555;
+            color: #ffcc00;
+            padding: 4px;
+            border-radius: 4px;
+            font-family: monospace;
+            text-align: right;
+        }
+        input[type=number]:focus { outline: none; border-color: #ffcc00; }
+
+        /* 仪表盘 */
+        #status-box {
+            margin-top: 15px;
+            padding: 15px;
+            background: #111;
+            border-radius: 6px;
+            text-align: center;
+            border: 1px solid #333;
+        }
+        .big-num { font-size: 28px; color: #44aaff; font-weight: bold; font-family: Arial, sans-serif; }
+        .sub-text { font-size: 10px; color: #666; text-transform: uppercase; letter-spacing: 1px; }
+
+    </style>
+</head>
+<body>
+
+
+<div id="principle-panel">
+    <h2>动力分流原理</h2>
+    <p>重型机械无级变速的核心机构。</p>
+    <ul>
+        <li><b style="color:#ffcc00">● 太阳轮 (输入)</b>：连接引擎，提供基础动力。</li>
+        <li><b style="color:#ff4444">● 齿圈 (控制)</b>：由<b style="color:#ffffff">调速齿轮</b>驱动。改变其转速可无级调节最终输出。</li>
+        <li><b style="color:#44aaff">● 行星架 (输出)</b>：动力的合成结果，连接车轮。</li>
+    </ul>
+    <p style="margin-top:10px; font-size:12px; color:#888; border-top:1px solid #444; padding-top:5px;">
+        💡 <b>操作提示：</b><br>
+        直接在右侧输入框键入数字，或拖动滑块。观察带有警示纹理的输出轴转速变化。
+    </p>
+</div>
+
+
+<div id="ui-container">
+    <div class="control-group">
+        <label>引擎转速 (RPM)</label>
+        <div class="input-row">
+            <input type="range" id="slider-sun" min="0.5" max="100" step="0.5" value="20">
+            <input type="number" id="input-sun" value="20" step="0.5">
+        </div>
+    </div>
+
+    <div class="control-group">
+        <label>调速转速 (RPM)</label>
+        <div class="input-row">
+            <input type="range" id="slider-ring" min="-50" max="50" step="0.5" value="0">
+            <input type="number" id="input-ring" value="0" step="0.5">
+        </div>
+        <div style="font-size:10px; color:#888; margin-top:5px; text-align:center;">
+            ← 反转 (减速) | 0 (保持) | 正转 (增速) →
+        </div>
+    </div>
+
+    <div id="status-box">
+        <div class="sub-text">车轮输出 (Output)</div>
+        <div id="val-out" class="big-num">0.0</div>
+        <div class="sub-text">RPM</div>
+    </div>
+</div>
+
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+    // --- 1. 配置参数 ---
+    const config = {
+        sunTeeth: 24,
+        planetTeeth: 18,
+        // ringTeeth (Inner) = 60
+        controlTeeth: 12, 
+        
+        module: 2.5,      
+        thickness: 8,     
+        
+        colors: {
+            sun: 0xffcc00,    
+            planet: 0xcccccc, 
+            ring: 0xff4444,   
+            carrier: 0x44aaff, 
+            control: 0xeeeeee  
+        }
+    };
+
+    config.ringTeeth = config.sunTeeth + 2 * config.planetTeeth; // 60
+    
+    const rSun = (config.sunTeeth * config.module) / 2;
+    const rPlanet = (config.planetTeeth * config.module) / 2;
+    const rRing = (config.ringTeeth * config.module) / 2;
+    
+    // 外齿圈参数
+    const rRingOuterRadius = rRing + 12.5; 
+    config.ringOuterTeeth = Math.round((rRingOuterRadius * 2) / config.module);
+    const rRingOuter = (config.ringOuterTeeth * config.module) / 2;
+
+    const rControl = (config.controlTeeth * config.module) / 2;
+
+    // --- 2. 场景初始化 ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a1a);
+    
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 130, 200); 
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    // 灯光
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(80, 150, 80);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    scene.add(dirLight);
+
+
+    // --- 3. 贴图生成器 (用于输出轴) ---
+    function createStripedTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        
+        // 蓝色背景
+        ctx.fillStyle = '#44aaff';
+        ctx.fillRect(0, 0, 256, 256);
+        
+        // 黑色警示条纹
+        ctx.fillStyle = '#111111';
+        ctx.beginPath();
+        // 画几条斜杠
+        for(let i = -256; i < 512; i += 64) {
+            ctx.moveTo(i, 0);
+            ctx.lineTo(i + 32, 0);
+            ctx.lineTo(i + 32 + 256, 256);
+            ctx.lineTo(i + 256, 256);
+            ctx.closePath();
+        }
+        ctx.fill();
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        // 调整UV重复让条纹更密
+        tex.repeat.set(2, 1); 
+        return tex;
+    }
+    
+    const shaftTexture = createStripedTexture();
+
+
+    // --- 4. 齿轮几何生成器 ---
+    
+    function createGearShape(teeth, radius, holeRadius) {
+        const shape = new THREE.Shape();
+        const numPoints = teeth * 2;
+        const angleStep = (Math.PI * 2) / numPoints;
+        
+        const addendum = config.module;
+        const dedendum = config.module * 1.2;
+        const rOuter = radius + addendum;
+        const rInner = radius - dedendum;
+
+        for (let i = 0; i < numPoints * 2; i++) {
+            const angle = i * angleStep / 2;
+            let r;
+            if (i % 4 === 0 || i % 4 === 3) r = rInner; else r = rOuter;
+            
+            const x = Math.cos(angle) * r;
+            const y = Math.sin(angle) * r;
+            if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+        }
+        shape.closePath();
+
+        if (holeRadius > 0) {
+            const hole = new THREE.Path();
+            hole.absarc(0, 0, holeRadius, 0, Math.PI * 2, false);
+            shape.holes.push(hole);
+        }
+        return shape;
+    }
+
+    function createDualGearShape(innerTeeth, innerRadius, outerTeeth, outerRadius) {
+        const shape = createGearShape(outerTeeth, outerRadius, 0);
+        const holePath = new THREE.Path();
+        const numPoints = innerTeeth * 2;
+        const angleStep = (Math.PI * 2) / numPoints;
+        
+        const addendum = config.module;
+        const dedendum = config.module * 1.2;
+        const rOuterHole = innerRadius + dedendum; 
+        const rInnerHole = innerRadius - addendum; 
+
+        for (let i = 0; i < numPoints * 2; i++) {
+            const angle = i * angleStep / 2;
+            let r;
+            if (i % 4 === 0 || i % 4 === 3) r = rOuterHole; else r = rInnerHole;
+
+            const x = Math.cos(angle) * r;
+            const y = Math.sin(angle) * r;
+            if (i === 0) holePath.moveTo(x, y); else holePath.lineTo(x, y);
+        }
+        holePath.closePath();
+        shape.holes.push(holePath);
+        return shape;
+    }
+
+    function createMesh(shape, color, zPos) {
+        const geo = new THREE.ExtrudeGeometry(shape, {
+            depth: config.thickness,
+            bevelEnabled: true, bevelThickness: 0.5, bevelSize: 0.5, bevelSegments: 2
+        });
+        geo.center();
+        const mat = new THREE.MeshStandardMaterial({ color: color, roughness: 0.4, metalness: 0.6 });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.z = zPos;
+        mesh.castShadow = true; mesh.receiveShadow = true;
+        return mesh;
+    }
+
+    // --- 5. 标签系统 ---
+    function createLabel(text, colorStr) {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = 256; canvas.height = 64;
+        
+        ctx.fillStyle = "rgba(0,0,0,0.7)";
+        ctx.roundRect(0,0,256,64,12);
+        ctx.fill();
+        ctx.strokeStyle = colorStr;
+        ctx.lineWidth = 4;
+        ctx.strokeRect(0,0,256,64);
+        ctx.font = "bold 28px Microsoft YaHei";
+        ctx.fillStyle = "#fff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, 128, 32);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
+        const sprite = new THREE.Sprite(mat);
+        sprite.scale.set(25, 6.25, 1);
+        sprite.renderOrder = 999;
+        return sprite;
+    }
+
+    // --- 6. 组装模型 ---
+    
+    // 1. 太阳轮
+    const sunMesh = createMesh(createGearShape(config.sunTeeth, rSun, 6), config.colors.sun, 0);
+    const sunShaft = new THREE.Mesh(new THREE.CylinderGeometry(5,5,40,32), new THREE.MeshStandardMaterial({color:0x333333}));
+    sunShaft.rotation.x = Math.PI/2; sunShaft.position.z = 15;
+    sunMesh.add(sunShaft);
+    const lblSun = createLabel("太阳轮 (Input)", "#ffcc00");
+    lblSun.position.set(0, 15, 0);
+    sunMesh.add(lblSun);
+    scene.add(sunMesh);
+
+    // 2. 双面齿圈
+    const ringMesh = createMesh(createDualGearShape(config.ringTeeth, rRing, config.ringOuterTeeth, rRingOuter), config.colors.ring, 0);
+    // 相位修正 (Ring Shift)
+    const ringPhaseOffset = Math.PI / config.ringTeeth;
+    ringMesh.rotation.z = ringPhaseOffset; 
+    scene.add(ringMesh);
+
+    // 3. 调速小齿轮
+    const controlMesh = createMesh(createGearShape(config.controlTeeth, rControl, 4), config.colors.control, 0);
+    
+    // **位置修正 (Fix Interference)**
+    // 理论中心距 = rRingOuter + rControl
+    // 增加 1.5mm 间隙确保齿尖不打架
+    const controlCenterX = rRingOuter + rControl + 1.5;
+    controlMesh.position.x = controlCenterX; 
+    
+    // **相位修正 (Fix Phase)**
+    // 齿圈初始转了 ringPhaseOffset
+    // 调速轮需要转多少？ 
+    // 外啮合：Peak 对 Valley。
+    // Ring (shifted) 在接触点呈现什么？
+    // 手动微调相位直到视觉完美
+    const controlRatio = config.ringOuterTeeth / config.controlTeeth;
+    // 去掉了额外的半齿偏移，因为加了间隙后自然啮合更好
+    const controlInitialRotation = -(ringPhaseOffset * controlRatio); 
+    controlMesh.rotation.z = controlInitialRotation;
+
+    const controlShaft = new THREE.Mesh(new THREE.CylinderGeometry(4,4,30,32), new THREE.MeshStandardMaterial({color:0x555555}));
+    controlShaft.rotation.x = Math.PI/2;
+    controlShaft.position.z = 10;
+    controlMesh.add(controlShaft);
+    
+    const lblControl = createLabel("调速齿轮", "#ffffff");
+    lblControl.position.set(0, 20, 0);
+    controlMesh.add(lblControl);
+    scene.add(controlMesh);
+
+
+    // 4. 行星架
+    const carrierGroup = new THREE.Group();
+    scene.add(carrierGroup);
+
+    const planets = [];
+    for(let i=0; i<3; i++) {
+        const p = createMesh(createGearShape(config.planetTeeth, rPlanet, 5), config.colors.planet, 0);
+        const ang = i/3 * Math.PI * 2;
+        const dist = rSun + rPlanet;
+        p.position.set(Math.cos(ang)*dist, Math.sin(ang)*dist, 0);
+        p.rotation.z = ang; 
+
+        carrierGroup.add(p);
+        planets.push(p);
+
+        const pin = new THREE.Mesh(new THREE.CylinderGeometry(4,4,config.thickness+2,32), new THREE.MeshStandardMaterial({color:0xffffff}));
+        pin.rotation.x = Math.PI/2; pin.position.copy(p.position);
+        carrierGroup.add(pin);
+    }
+
+    // 中心盘
+    const carrierCenter = new THREE.Mesh(new THREE.CylinderGeometry(10, 10, 5, 32), new THREE.MeshStandardMaterial({color:config.colors.carrier}));
+    carrierCenter.rotation.x = Math.PI/2;
+    carrierCenter.position.z = config.thickness/2 + 2;
+    carrierGroup.add(carrierCenter);
+    
+    // 蓝色连接结构
+    const armHeightOffset = 8; 
+    
+    for(let i=0; i<3; i++) {
+        const ang = i/3 * Math.PI * 2;
+        const dist = rSun + rPlanet;
+        
+        // 立柱
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, armHeightOffset, 16), new THREE.MeshStandardMaterial({color:config.colors.carrier}));
+        pillar.rotation.x = Math.PI/2; 
+        pillar.position.set(Math.cos(ang)*dist, Math.sin(ang)*dist, config.thickness/2 + armHeightOffset/2);
+        carrierGroup.add(pillar);
+
+        // 连杆
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(dist, 4, 2), new THREE.MeshStandardMaterial({color:config.colors.carrier}));
+        arm.position.set(Math.cos(ang)*dist/2, Math.sin(ang)*dist/2, config.thickness/2 + armHeightOffset);
+        arm.rotation.z = ang;
+        carrierGroup.add(arm);
+    }
+
+    // 输出轴 (带贴图)
+    const outputShaftLength = 60;
+    const outputShaftRadius = 8;
+    
+    // 使用带条纹贴图的材质
+    const shaftMat = new THREE.MeshStandardMaterial({
+        map: shaftTexture, 
+        roughness: 0.5, 
+        metalness: 0.1
+    });
+
+    const outShaft = new THREE.Mesh(new THREE.CylinderGeometry(outputShaftRadius, outputShaftRadius, outputShaftLength, 32), shaftMat);
+    outShaft.rotation.x = Math.PI/2; 
+    outShaft.position.z = outputShaftLength/2 + config.thickness/2 + armHeightOffset;
+    carrierGroup.add(outShaft);
+
+    const lblOut = createLabel("行星架 (Output)", "#44aaff");
+    lblOut.position.set(0, 50, outputShaftLength + config.thickness); 
+    carrierGroup.add(lblOut);
+
+
+    // --- 7. 逻辑绑定与动画 ---
+    const sliderSun = document.getElementById('slider-sun');
+    const inputSun = document.getElementById('input-sun');
+    
+    const sliderRing = document.getElementById('slider-ring');
+    const inputRing = document.getElementById('input-ring');
+    
+    const txtOut = document.getElementById('val-out');
+
+    // 双向绑定函数
+    function syncInputs(range, number) {
+        range.addEventListener('input', () => { number.value = range.value; });
+        number.addEventListener('input', () => { range.value = number.value; });
+    }
+    syncInputs(sliderSun, inputSun);
+    syncInputs(sliderRing, inputRing);
+
+    let thetaSun = 0;
+    let thetaRing = 0;
+    let thetaCarrier = 0;
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        // 读取数值
+        const rpmSun = parseFloat(inputSun.value);
+        const rpmRing = parseFloat(inputRing.value); 
+        
+        // 计算
+        const scale = 0.005; 
+        const wSun = rpmSun * scale;
+        const wRing = rpmRing * scale;
+        
+        const Ns = config.sunTeeth;
+        const Nr = config.ringTeeth;
+        const wCarrier = (Ns * wSun + Nr * wRing) / (Ns + Nr);
+
+        const rpmOut = wCarrier / scale;
+        txtOut.innerText = rpmOut.toFixed(1);
+
+        thetaSun += wSun;
+        thetaRing += wRing;
+        thetaCarrier += wCarrier;
+
+        // 旋转
+        sunMesh.rotation.z = -thetaSun;
+        ringMesh.rotation.z = -thetaRing + ringPhaseOffset;
+        controlMesh.rotation.z = (thetaRing * controlRatio) + controlInitialRotation;
+        carrierGroup.rotation.z = -thetaCarrier;
+
+        // 行星自转
+        const thetaSunRel = thetaSun - thetaCarrier;
+        const thetaPlanetRel = (Ns / config.planetTeeth) * thetaSunRel;
+        
+        planets.forEach((p, i) => {
+            const layoutAngle = (i/3)*Math.PI*2;
+            p.rotation.z = thetaPlanetRel + layoutAngle;
+        });
+
+        // 标签
+        lblSun.rotation.z = thetaSun; 
+        lblControl.rotation.z = -controlMesh.rotation.z;
+        lblOut.rotation.z = thetaCarrier; 
+
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+
+</script>
+</body>
+</html>
